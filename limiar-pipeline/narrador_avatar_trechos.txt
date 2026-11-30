@@ -1,0 +1,101 @@
+W, H, FPS = 1080, 1920, 24
+TOTAL = 86.0
+VERMELHO = (232, 36, 44)
+AZULADO = (214, 226, 242)
+
+NARRADOR = {"provedor": "edge", "voz": "pt-BR-AntonioNeural", "velocidade": "+0%", "tom": "-10Hz",
+            "tratamento": "arquivista",
+            "reserva": {"provedor": "kokoro", "voz": "pm_santa", "velocidade": 1.08, "tratamento": "arquivista"}}
+
+# (início, texto). *palavra* = vermelha. [EXIBE|fala] = a legenda mostra EXIBE e a voz fala "fala".
+FALAS = [
+    (0.1, "A polícia *desistiu*."), (1.9, "O copo *não*."),
+    (5.0, "Eu sou do *LIMIAR*."), (6.7, "Entramos quando todo mundo já *saiu*."),
+    (10.0, "A casa está *fechada* há três meses."), (12.6, "*Cinco* pessoas jogaram o jogo do copo na sala dos fundos."),
+    (17.6, "*Nenhuma* terminou a partida."),
+    (22.0, "A *perícia* mediu tudo."), (24.0, "Digital, temperatura, vibração."), (26.4, "*Nada*."),
+    (27.4, "Arquivaram como sem indícios."),
+    (31.0, "Mas toda noite, às [*02H47*|duas e quarenta e sete], acende uma luz no segundo andar."),
+    (36.4, "A casa está *sem* energia."),
+    (40.0, "Mandamos um agente, com uma câmera no peito."), (43.0, "Ele *não* fala."),
+    (44.6, "Ninguém do LIMIAR fala lá *dentro*."),
+    (49.0, "Ele chega à *sala*."), (50.7, "Mesa redonda."), (52.0, "Papel com letras e números."),
+    (54.3, "Um *copo* virado no centro."),
+    (58.0, "Anota esse número:"), (59.6, "[*ONZE*|onze] [CENTÍMETROS|centímetros] do copo até a borda do papel."),
+class NarradorCorredor:
+    def __init__(self, niveis):
+        self.av = Avatar(altura=1180)
+        self.niveis = niveis
+        self.fundo, _ = RT.corredor_base(400)
+        luzes = _
+        self.fundo = RT.acender_lampadas(self.fundo, luzes, 0.5)
+        self.fundo = RT.aplicar_luz(self.fundo, RT.luz_radial(W / 2, H * 0.35, 700, 900, 0.8), 0.25)
+
+    def quadro(self, tg, n, tl, d):
+        cfg = NARRADOR_CLIPES[n]
+        expr = "neutro"
+        for t0, e in cfg["expr"]:
+            if tl >= t0:
+                expr = e
+        nivel = float(self.niveis[min(len(self.niveis) - 1, int(tg * FPS))])
+        luz = cfg["luz"]
+        if luz == "rec":
+            q = np.zeros((H, W, 3), np.uint8)
+        elif luz == "silhueta_branca":
+            q = np.full((H, W, 3), 238, np.uint8)
+        else:
+            q = self.fundo.copy()
+            if luz == "porta_vermelha":
+                g = RT.luz_radial(W * 0.85, H * 0.45, 500, 900, 0.9)
+                q = np.clip(q * 0.6 + g[..., None] * np.array((190, 30, 30)), 0, 255).astype(np.uint8)
+            elif luz == "sombra_vermelha":
+                q = np.clip(q * np.array((0.9, 0.35, 0.35)), 0, 255).astype(np.uint8)
+        rgba = self.av.quadro(tg, nivel, expr, brilho=1.3 if luz != "azul" else 1.0, olhar=cfg.get("olhar", "frente")
+                              if tl < 1.0 else "frente")
+        x, y = (W - rgba.shape[1]) / 2, H - rgba.shape[0] + 10
+        if luz == "silhueta_branca":  # só a silhueta preta, com os olhos acesos
+            sil = rgba.copy()
+            sil[..., :3] = (sil[..., :3] * 0.15).astype(np.uint8)
+            E.colar(q, sil, x, y)
+        else:
+teste_expressoes.png
+"""Avatar do LIMIAR: o homem de chapéu, animado como marionete.
+
+A folha imagens/8_avatar.webp tem 12 bustos (4x3) com feições diferentes. Todos são alinhados
+ao busto neutro (célula 1). Olhos e boca de cada célula viram camadas que são coladas no rosto
+neutro, então o corpo e o chapéu não "pulam" quando a boca muda.
+
+    av = Avatar(altura=430)
+    rgba = av.quadro(t, nivel_fala=0.6, expressao="neutro")
+
+Células da folha (ordem de leitura):
+    0 sorriso largo   1 neutro         2 sorriso pequeno   3 boca aberta
+    4 boca em "O"     5 malícia        6 sorriso           7 raiva
+    8 risada (^^)     9 neutro 2       10 calmo (olhos fechados)   11 cabeça inclinada
+"""
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image
+
+AQUI = Path(__file__).resolve().parent
+FOLHA = AQUI / "imagens" / "8_avatar.webp"
+CEL_W, CEL_H = 380, 340
+
+# expressão -> (célula dos olhos, célula da boca em repouso)
+EXPRESSOES = {
+    "neutro": (1, 1),
+    "sorriso": (6, 6),
+    "sorriso_largo": (0, 0),
+    "sorriso_pequeno": (2, 2),
+    "malicia": (5, 5),
+    "calmo": (10, 10),
+    "raiva": (7, 7),
+    "risada": (8, 8),
+    "surpreso": (4, 4),
+    "inclinado": (11, 11),  # busto inteiro da célula 11 (chapéu torto)
+}
+# para onde os olhos olham: (dx, dy) em pixels da folha + inclinação da cabeça em graus
+OLHAR = {"frente": (0, 0, 0), "lado": (6, 1, -2.2), "baixo": (2, 6, -1.0)}
+# bocas da fala, do mais fechado ao mais aberto

@@ -1,0 +1,79 @@
+class Vozes:
+    def __init__(self, roteiro, pasta: Path):
+        self.n = roteiro["narrador"]
+        self.e = roteiro.get("entidade")
+        self.pasta = pasta / "vozes"
+        self.pasta.mkdir(parents=True, exist_ok=True)
+    def _nome(self, prefixo, texto, voz):
+        return prefixo + hashlib.md5(f"{voz}|{texto}".encode()).hexdigest()[:10]
+
+    def _cfg(self, voz, vel, tratamento):
+        return {"voz": {"provedor": "kokoro", "kokoro_voz": voz, "kokoro_velocidade": vel, "tratamento": tratamento}}
+
+    def _cfg_narrador(self, n):
+        """Monta a configuração de voz para kokoro (offline), edge (online, vozes pt-BR) ou elevenlabs."""
+        from darkpipe import config as cfgmod
+        prov = n.get("provedor", "kokoro")
+        trat = n.get("tratamento", "terror")
+        base = cfgmod.carregar() if prov != "kokoro" else {"chaves": {}}
+        v = {"provedor": prov, "tratamento": "natural" if trat in TRATAMENTOS_EXTRA else trat}
+        if prov == "kokoro":
+            v.update(kokoro_voz=n["voz"], kokoro_velocidade=n.get("velocidade", 0.92))
+        elif prov == "edge":
+            v.update(edge_voz=n["voz"], edge_velocidade=n.get("velocidade", "+0%"), edge_tom=n.get("tom", "+0Hz"))
+        elif prov == "elevenlabs":
+            v.update(elevenlabs_voz_id=n["voz"], elevenlabs_modelo=n.get("modelo", "eleven_multilingual_v2"))
+        return {**base, "voz": v}, TRATAMENTOS_EXTRA.get(trat)
+
+    def narrador(self, texto) -> tuple[Path, float]:
+        # A voz é escolhida uma vez: se a principal falhar, o vídeo inteiro usa a reserva (sem misturar vozes)
+        n = getattr(self, "ativo", self.n)
+        arq = self.pasta / (self._nome("n_", texto, f"{n.get('provedor', 'kokoro')}:{n['voz']}") + ".mp3")
+        if arq.exists() and arq.stat().st_size < 1000:  # sobra de uma tentativa que falhou
+            arq.unlink()
+        if not arq.exists():
+            cfg, extra = self._cfg_narrador(n)
+            try:
+                narrar(cfg, texto, arq)
+            except Exception as e:
+                arq.unlink(missing_ok=True)
+                reserva = self.n.get("reserva")
+                if not reserva or n is reserva:
+                    raise
+                print(f"  ⚠ voz '{n['voz']}' indisponível ({str(e).splitlines()[0][:100]}). "
+                      f"Usando a reserva '{reserva['voz']}' no vídeo todo.", flush=True)
+                self.ativo = reserva
+                return self.narrador(texto)
+            if extra:
+                temp = arq.with_suffix(".tmp.mp3")
+                ffmpeg("-i", arq, "-af", extra, "-b:a", "192k", temp)
+                temp.replace(arq)
+        self.ativo = n
+        return arq, duracao(arq)
+
+    def entidade(self, texto) -> tuple[Path, float]:
+        """Voz da entidade: mais grave, sussurrada, com eco que chega antes da palavra."""
+        arq = self.pasta / (self._nome("e_", texto, self.e["voz"]) + ".wav")
+        if not arq.exists():
+            bruto = arq.with_suffix(".bruto.mp3")
+            narrar(self._cfg(self.e["voz"], self.e["velocidade"], "natural"), texto, bruto)
+            ffmpeg("-i", bruto, "-af",
+                   f"aresample=44100,asetrate=44100*{self.e.get('tom', 0.78)},aresample=44100,"
+                   f"atempo={min(2.0, 1 / self.e.get('tom', 0.78) * 0.85):.3f},highpass=f=180,"
+                   "equalizer=f=4500:t=q:w=1:g=5,apad=pad_dur=1.5,"
+                   "areverse,aecho=0.8:0.8:90|180|320:0.45|0.35|0.25,areverse,"
+                   "aecho=0.8:0.7:140|300:0.35|0.2,loudnorm=I=-18", arq)
+        return arq, duracao(arq)
+
+
+# ======================= cenas =======================
+
+def cena_logo(c, dur, destino, sons, t0):
+    """Abertura curta: estática, logo LIMIAR surgindo com glitch e brilho, subtítulo datilografado."""
+    logo = Image.open(IMG / "6.webp").convert("RGBA")
+    lw_ = min(1300, int(W * 0.86))
+    logo = logo.resize((lw_, int(lw_ * logo.height / logo.width)), Image.LANCZOS)
+    alfa = np.array(logo)[..., 3].astype(np.float32) / 255
+    lh, lw = alfa.shape
+    ly, lx = (H - lh) // 2 - int(H * 0.03), (W - lw) // 2
+    sub = c.get("subtitulo", "")
